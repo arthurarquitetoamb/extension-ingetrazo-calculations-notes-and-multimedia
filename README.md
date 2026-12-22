@@ -1,9 +1,10 @@
-# Calculations and Notes
+# Calculations, notes and multimedia
 
 An IngeTrazo plugin: a notepad inside IngeTrazo that accepts, besides
-notes, calculations in Python.
+notes, calculations in Python and multimedia -- images, PDF
+documents and video embedded with the notes.
 
-<img width="424" height="284" alt="cal" src="https://github.com/user-attachments/assets/c14d9dac-5703-491d-9449-b560cf735eb9" />
+<img width="648" height="536" alt="notes" src="https://github.com/user-attachments/assets/924fbce4-049a-4931-8717-a5bef15e6a03" />
 
 
 ## How it works
@@ -53,6 +54,68 @@ After running, the expression lines gain their results, for example
 `=width * height = 8.4`, and each `>>>` line shows what it printed
 below it.
 
+## Images, PDF and video
+
+**Insert image / PDF / video** adds a picture (`.png`, `.jpg`,
+`.jpeg`, `.gif`, `.bmp`, `.webp` or `.svg`), a PDF document
+(`.pdf`) or a video (`.mp4`, `.webm`, `.mov`, `.mkv` or `.avi`)
+to the notes. Image, PDF and video files can also be dragged and dropped
+anywhere onto the panel -- the notes field, the always visible thumbnail strip or
+the panel itself -- including an image dragged from a browser, and
+an image copied to the clipboard can be pasted into it with Ctrl+V.
+A Markdown image line such as `![roof](photo.png)` is recognised
+too, as are `![specification](specification.pdf)` and
+`![walkthrough](walkthrough.mp4)`. A line holding only a bare
+`file://` URL or a local path to an image, PDF or video -- for
+example one left in the notes by a drop or paste, accented and
+percent-encoded names included -- is recognised as well: the
+file is embedded and the line is rewritten as the Markdown
+reference, so the preview shows it. Dropping files onto the
+panel never leaves their URLs behind as plain text.
+
+Inserted images appear as thumbnails below the notes field; a PDF
+shows a thumbnail of its first page and a video shows a poster
+frame when one can be grabbed, otherwise a play placeholder with
+its name. Clicking a video thumbnail opens a player with
+play/pause, a seek bar and volume when the IngeTrazo build ships
+QtMultimedia; when it does not, or the codec is unsupported, the
+player offers **Open externally**, which writes a temporary copy
+and opens the system player. The video itself stays embedded in
+the scene either way. Clicking an image thumbnail
+opens the image in a larger view. Clicking a PDF thumbnail opens a
+viewer with **Previous** and **Next** page buttons and the page
+count. In the viewer, type a word in the search field and click
+**Find next** (or press Enter) to jump from match to match across
+the pages, with the matches highlighted on the rendered page and a
+match count. The text of the current page is listed below it:
+select one or more text blocks and use **Copy selected text** or
+**Insert selected text into notes**. Images found on the current
+page are shown as thumbnails; click one to select it and use
+**Insert selected image into notes** (or double-click it) to embed
+that image in the notes like any inserted image. Search, text and
+image extraction need the PDF renderer below; a scanned PDF with
+no text layer has no text to select. When the IngeTrazo build provides no PDF renderer, an
+**Install PDF renderer** button appears while a PDF is in the
+notes. It downloads the PyMuPDF wheel matching the running Python
+and platform from PyPI and unpacks it into the per-user
+`calculations_notes_multimedia_vendor` folder under the roaming
+application data (a renderer installed by the former
+Calculations and Notes name, in `calculations_and_notes_vendor`,
+is still found and reused) -- no pip, no administrator
+rights and no environment variable. The renderer is cached
+there across sessions,
+so it is installed once; until then the PDF stays embedded in the
+scene with the notes.
+
+The image, PDF and video data is embedded in the scene together
+with the notes, so saving the file saves them, reopening shows
+them again, and each file tab keeps its own images, PDFs and
+videos. Exporting writes them into the exported Markdown as data
+URIs, and importing a Markdown file embeds its data-URI and
+local-path images, PDFs and videos into the scene. **Import note**
+also accepts a `.pdf` or video file directly. Note that embedding
+a large video makes the saved file grow by roughly its size.
+
 ## Saving, importing and exporting
 
 The notes are saved in the scene when the calculations run, when the
@@ -66,8 +129,9 @@ notes, blank when the file has none yet, and switching back restores
 the notes of the file you left. Editing in one tab never writes into
 another file.
 
-**Import note** loads a text, Markdown or Python file (`.txt`, `.md`,
-`.py`) into the notes, appending below what is already there, or
+**Import note** loads a text, Markdown, Python, PDF or video file
+(`.txt`, `.md`, `.py`, `.pdf`, `.mp4`, `.webm`, `.mov`, `.mkv`,
+`.avi`) into the notes, appending below what is already there, or
 filling the field directly when it is blank.
 
 **Export note** writes the current notes to a text or Markdown file
@@ -75,14 +139,23 @@ filling the field directly when it is blank.
 
 ## Installation
 
-Copy `calculations_and_notes.py` into one of the IngeTrazo plugin
-folders:
+Copy `calculations_notes_multimedia.py` into one of the
+IngeTrazo plugin folders:
 
 - `C:\Program Files\IngeTrazo\_internal\plugins`
 - `C:\Users\User\AppData\Roaming\ingetrazo\plugins`
 
 The panel is pinned in the plugins window from startup, and
-**Calculations and Notes** also appears as a tool entry.
+**Calculations, Notes and Multimedia** also appears as a tool
+entry. Notes and media saved by the former Calculations and
+Notes name are read and carried over.
+
+- **IngeTrazo** 0.6.6
+- **PyMuPDF** -- PDF rendering, search, text and image extraction.
+  PyMuPDF is distributed under the GNU AGPL v3, with a commercial
+  license also available from Artifex; this plugin downloads it
+  from PyPI on demand and does not bundle it.
+- **Qt / PySide6** -- the user interface toolkit behind the panel.
 
 ## License
 
