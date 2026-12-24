@@ -30,11 +30,12 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor, QDesktopServices, QFont, QIcon, QImage,
-    QPainter, QPen, QPixmap,
+    QMovie, QPainter, QPen, QPixmap,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog,
-    QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+    QFileDialog, QHBoxLayout, QInputDialog, QLabel,
+    QLineEdit,
     QListWidget, QListWidgetItem, QMessageBox,
     QPlainTextEdit, QPushButton, QScrollArea, QSlider,
     QVBoxLayout, QWidget,
@@ -52,6 +53,11 @@ try:
 except Exception:  # QtMultimedia may not ship
     QAudioOutput = QMediaPlayer = QVideoSink = None
     QVideoWidget = None
+
+try:
+    from PySide6.QtWebEngineWidgets import QWebEngineView
+except Exception:  # QtWebEngine may not ship
+    QWebEngineView = None
 
 try:
     from tools.base import Tool
@@ -276,6 +282,113 @@ def is_video_entry(entry):
         in _VIDEO_EXTS)
 
 
+def is_gif_entry(entry, raw=None):
+    if raw:
+        return raw[:6] in (b"GIF87a", b"GIF89a")
+    return bool(entry) and (
+        entry.get("mime") == "image/gif"
+        or str(entry.get("name", "")).lower().endswith(".gif"))
+
+
+def is_web_entry(entry):
+    return bool(entry) and bool(entry.get("url"))
+
+
+def normalize_web_url(value):
+    value = (value or "").strip().strip("<>\"'")
+    if not value or any(c.isspace() for c in value) \
+            or any(c in value for c in "[]()"):
+        return ""
+    if "://" not in value:
+        value = "https://" + value
+    try:
+        parsed = urllib.parse.urlparse(value)
+    except Exception:
+        return ""
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    return value
+
+
+def make_web_entry(url, title="", icon_raw=None):
+    host = urllib.parse.urlparse(url).netloc
+    entry = {"name": title or host or url,
+             "mime": "text/html", "url": url, "data": ""}
+    if icon_raw:
+        entry["icon"] = base64.b64encode(icon_raw).decode("ascii")
+    return entry
+
+
+def fetch_web_metadata(url, timeout=3):
+    """Best-effort (title, favicon bytes); never raises."""
+    title, icon = "", None
+    try:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "CalculationsNotesMultimedia/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(262144)
+        match = re.search(rb"<title[^>]*>(.*?)</title>", raw,
+                          re.I | re.S)
+        if match:
+            import html as _html
+            title = _html.unescape(match.group(1).decode(
+                "utf-8", "ignore")).strip()
+            title = re.sub(r"\s+", " ", title)[:120]
+    except Exception:
+        pass
+    try:
+        parsed = urllib.parse.urlparse(url)
+        icon_url = "%s://%s/favicon.ico" % (parsed.scheme, parsed.netloc)
+        req = urllib.request.Request(
+            icon_url, headers={"User-Agent": "CalculationsNotesMultimedia/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            icon = resp.read(65536) or None
+    except Exception:
+        icon = None
+    return title, icon
+
+
+def add_web_entry(images, url, title="", icon_raw=None):
+    url = normalize_web_url(url)
+    if not url:
+        return None
+    for existing_id, existing in images.items():
+        if isinstance(existing, dict) and existing.get("url") == url:
+            return existing_id
+    number = 1
+    while "web%d" % number in images:
+        number += 1
+    web_id = "web%d" % number
+    images[web_id] = make_web_entry(url, title, icon_raw)
+    return web_id
+
+
+def mime_web_urls(mime):
+    urls = []
+    if mime is None:
+        return urls
+    try:
+        for url in (mime.urls() if mime.hasUrls() else []) or []:
+            text = url.toString()
+            if text.lower().startswith(("http://", "https://")) \
+                    and text not in urls:
+                urls.append(text)
+    except Exception:
+        pass
+    if urls:
+        return urls
+    try:
+        text = mime.text() if mime.hasText() else ""
+    except Exception:
+        text = ""
+    lines = [line.strip() for line in (text or "").splitlines()
+             if line.strip()]
+    if lines and all(normalize_web_url(line)
+                     and "://" in line for line in lines):
+        return [normalize_web_url(line) for line in lines]
+    return urls
+
+
 def _attachment_prefix(name):
     lower = (name or "").lower()
     if lower.endswith(".pdf"):
@@ -303,9 +416,12 @@ def export_text(text, images):
     """Notes text with stored images as data URIs."""
     def replace(match):
         alt, target = match.group(1), match.group(2).strip()
-        if target.startswith(("image:", "img:", "pdf:", "video:")):
+        if target.startswith(("image:", "img:", "pdf:", "video:", "web:")):
             entry = (images or {}).get(
                 target.split(":", 1)[1])
+            if entry and entry.get("url"):
+                return "[%s](%s)" % (alt or entry.get("name", "Web page"),
+                                      entry["url"])
             if entry:
                 return "![%s](data:%s;base64,%s)" % (
                     alt, entry.get("mime", "image/png"),
@@ -336,8 +452,9 @@ def import_text_images(text, images, base_dir=""):
                                     "pdf:", "video:",
                                     "http://",
                                     "https://")):
-            path = target
-            if base_dir and not os.path.isabs(path):
+            path = _path_from_uri(target)
+            if base_dir and not os.path.isabs(path) \
+                    and not re.match(r"^[A-Za-z]:[\\/]", path):
                 path = os.path.join(base_dir, path)
             if os.path.splitext(path)[1].lower() \
                     in _ATTACHMENT_EXTS \
@@ -356,7 +473,19 @@ def import_text_images(text, images, base_dir=""):
         scheme = {"img": "image", "pdf": "pdf",
                   "vid": "video"}[prefix]
         return "![%s](%s:%s)" % (alt, scheme, image_id)
-    return _IMAGE_RE.sub(replace, text or "")
+    converted = _IMAGE_RE.sub(replace, text or "")
+    def replace_link(match):
+        title, url = match.group(1), normalize_web_url(match.group(2))
+        if not url:
+            return match.group(0)
+        web_id = add_web_entry(images, url, title)
+        return "![%s](web:%s)" % (title or url, web_id)
+    converted = re.sub(
+        r"(?<!\!)\[([^\]]*)\]\((https?://[^)\s]+)\)",
+        replace_link, converted)
+    converted, _count = normalize_bare_media_refs(
+        converted, images, base_dir)
+    return converted
 
 
 def _is_image_path(path):
@@ -384,9 +513,12 @@ def _path_from_uri(value):
     if value.lower().startswith("file:"):
         parsed = urllib.parse.urlparse(value)
         path = urllib.parse.unquote(parsed.path or "")
-        if parsed.netloc and parsed.netloc not in (
-                "localhost", ""):
-            path = "//" + parsed.netloc + path
+        netloc = urllib.parse.unquote(parsed.netloc or "")
+        if re.match(r"^[A-Za-z]:$", netloc):
+            # file://C:/... (two slashes, drive as host).
+            path = netloc + path
+        elif netloc and netloc.lower() != "localhost":
+            path = "//" + netloc + path
         # file:///C:/... on Windows.
         if len(path) >= 3 and path[0] == "/" \
                 and path[2] == ":":
@@ -455,6 +587,215 @@ def mime_has_image(mime):
                    for fmt in mime.formats())
     except Exception:
         return False
+
+
+def _bare_media_path(line):
+    """Media path when a whole line is a bare reference.
+
+    Recognises a file:// URL (percent-encoded or with
+    literal accented characters) and a local path --
+    Windows drive, UNC, POSIX or relative -- naming an
+    image, PDF or video file. Anything else, including
+    a Markdown reference or a sentence mentioning a
+    file, returns "".
+    """
+    candidate = (line or "").strip()
+    if not candidate or candidate.startswith(
+            ("![", "=", ">>>")):
+        return ""
+    if len(candidate) >= 2 and (
+            (candidate[0] == "<" and candidate[-1] == ">")
+            or (candidate[0] == candidate[-1]
+                and candidate[0] in "\"'")):
+        candidate = candidate[1:-1].strip()
+    # Sentence punctuation after a pasted path.
+    while candidate and candidate[-1] in ".,;":
+        trimmed = candidate[:-1]
+        if os.path.splitext(
+                _path_from_uri(trimmed))[1].lower() \
+                in _ATTACHMENT_EXTS:
+            candidate = trimmed
+        else:
+            break
+    path = _path_from_uri(candidate)
+    if os.path.splitext(path)[1].lower() \
+            not in _ATTACHMENT_EXTS:
+        return ""
+    if candidate.lower().startswith("file:"):
+        return path
+    if re.match(r"^[A-Za-z]:[\\/]", candidate) \
+            or candidate.startswith("\\\\") \
+            or "/" in candidate or "\\" in candidate:
+        return path
+    # A lone file name, resolved against the notes
+    # folder or the working directory by the caller.
+    if candidate == os.path.basename(candidate):
+        return path
+    return ""
+
+
+def bare_media_refs(text):
+    """Bare media paths standing alone in the notes."""
+    refs = []
+    for line in (text or "").split("\n"):
+        path = _bare_media_path(line)
+        if path:
+            refs.append(path)
+        elif "://" in line.strip() and normalize_web_url(line.strip()):
+            refs.append(line.strip())
+    return refs
+
+
+def normalize_bare_media_refs(text, images,
+                              base_dir=""):
+    """Embed bare media lines; return (text, count).
+
+    A line holding only a file:// URL or a local path
+    to an image, PDF or video -- as a drop or paste
+    into the notes field can leave behind -- is read,
+    embedded in the media store and rewritten as the
+    usual Markdown reference, so the preview shows it
+    and saving the file keeps it. A line whose file
+    cannot be read is left untouched.
+    """
+    if images is None:
+        images = {}
+    out = []
+    count = 0
+    for line in (text or "").split("\n"):
+        web_url = normalize_web_url(line.strip())
+        if web_url and "://" in line.strip() \
+                and not line.strip().startswith("!["):
+            web_id = add_web_entry(images, web_url)
+            entry = images[web_id]
+            indent = line[:len(line) - len(line.lstrip())]
+            alt = str(entry.get("name", web_url)).replace("[", "").replace("]", "")
+            out.append("%s![%s](web:%s)" % (indent, alt, web_id))
+            count += 1
+            continue
+        path = _bare_media_path(line)
+        if not path:
+            out.append(line)
+            continue
+        resolved = path
+        if base_dir and not os.path.isabs(resolved) \
+                and not re.match(
+                    r"^[A-Za-z]:[\\/]", resolved) \
+                and not resolved.startswith("\\\\"):
+            resolved = os.path.join(base_dir, resolved)
+        try:
+            if not os.path.isfile(resolved):
+                out.append(line)
+                continue
+            with open(resolved, "rb") as handle:
+                raw = handle.read()
+        except OSError:
+            out.append(line)
+            continue
+        name = os.path.basename(
+            resolved.replace("\\", "/"))
+        entry = make_image_entry(name, raw)
+        image_id = None
+        for existing_id, existing in images.items():
+            if isinstance(existing, dict) \
+                    and existing.get("name") == name \
+                    and existing.get("data") \
+                    == entry["data"]:
+                image_id = existing_id
+                break
+        if image_id is None:
+            prefix = _attachment_prefix(name)
+            number = 1
+            while "%s%d" % (prefix, number) in images:
+                number += 1
+            image_id = "%s%d" % (prefix, number)
+            images[image_id] = entry
+        prefix = _attachment_prefix(name)
+        scheme = {"img": "image", "pdf": "pdf",
+                  "vid": "video"}[prefix]
+        alt = os.path.splitext(name)[0] or prefix
+        alt = alt.replace("[", "").replace("]", "")
+        indent = line[:len(line) - len(line.lstrip())]
+        out.append("%s![%s](%s:%s)" % (
+            indent, alt, scheme, image_id))
+        count += 1
+    return "\n".join(out), count
+
+
+def mime_file_paths(mime):
+    """Every local file path drag/drop mime data carries."""
+    paths = []
+    if mime is None:
+        return paths
+    try:
+        urls = mime.urls() if mime.hasUrls() else []
+    except Exception:
+        urls = []
+    for url in urls or []:
+        try:
+            path = (url.toLocalFile()
+                    if url.isLocalFile() else "")
+        except Exception:
+            path = ""
+        if not path:
+            try:
+                path = _path_from_uri(url.toString())
+            except Exception:
+                path = ""
+        if path and path not in paths:
+            paths.append(path)
+    if paths:
+        return paths
+    text = ""
+    try:
+        if mime.hasText():
+            text = mime.text() or ""
+    except Exception:
+        text = ""
+    for line in text.replace("\r", "\n").split("\n"):
+        if line.strip().startswith("#"):
+            continue
+        path = _path_from_uri(line)
+        if path and (line.strip().lower().startswith(
+                "file:")
+                or re.match(r"^[A-Za-z]:[\\/]",
+                            line.strip())
+                or line.strip().startswith("\\\\")) \
+                and path not in paths:
+            paths.append(path)
+    return paths
+
+
+def mime_carries_file_url(mime):
+    """True when a drag carries file URLs, not plain text.
+
+    Such a drop must never fall through to the notes
+    editor, which would insert the URL as plain text.
+    """
+    if mime is None:
+        return False
+    try:
+        if mime.hasUrls() and mime.urls():
+            return True
+    except Exception:
+        pass
+    try:
+        if any(str(fmt).lower() == "text/uri-list"
+               for fmt in mime.formats()):
+            return True
+    except Exception:
+        pass
+    if mime_file_paths(mime):
+        return True
+    try:
+        text = mime.text() if mime.hasText() else ""
+    except Exception:
+        text = ""
+    lines = [line for line in
+             (text or "").replace("\r", "\n").split("\n")
+             if line.strip()]
+    return bool(lines) and all(
+        _bare_media_path(line) for line in lines)
 
 
 # -- self-installing PDF renderer --------------------
@@ -1010,8 +1351,10 @@ class CalculationsNotesMultimediaPanel(QWidget):
         self._images = {}
         self._last_saved_images = {}
         self._drop_targets = set()
+        self._normalizing_media = False
         self._status_before_drag = None
         self._poster_jobs = []
+        self._movies = []
 
         layout = QVBoxLayout(self)
         # No panel title: the plugin name already says it.
@@ -1033,11 +1376,14 @@ class CalculationsNotesMultimediaPanel(QWidget):
 
         self._preview_scroll = QScrollArea()
         self._preview_scroll.setWidgetResizable(True)
+        self._preview_scroll.setMinimumHeight(220)
         self._preview_scroll.setMaximumHeight(220)
         self._preview_host = QWidget()
         self._preview_layout = QHBoxLayout(self._preview_host)
         self._preview_scroll.setWidget(self._preview_host)
-        self._preview_scroll.hide()
+        # The multimedia preview strip is always
+        # visible, even before any media is inserted.
+        self._preview_scroll.setVisible(True)
         layout.addWidget(self._preview_scroll)
 
         row = QHBoxLayout()
@@ -1053,6 +1399,9 @@ class CalculationsNotesMultimediaPanel(QWidget):
         self.insert_image_button.clicked.connect(
             self._insert_image)
         row.addWidget(self.insert_image_button)
+        self.insert_web_button = QPushButton("Insert web page")
+        self.insert_web_button.clicked.connect(self._insert_web_page)
+        row.addWidget(self.insert_web_button)
         self.import_button = QPushButton("Import note")
         self.import_button.clicked.connect(
             self._import_note)
@@ -1167,39 +1516,39 @@ class CalculationsNotesMultimediaPanel(QWidget):
         return (id(scene), self._file_label(scene))
 
     @staticmethod
-    def _saved_entry(scene):
-        """Saved entry, new key first, then legacy keys.
+    def _saved_data(scene):
+        """Notes and media merged across plugin names.
 
-        Notes and media saved under a former plugin
-        name are read and carried over on the next save.
+        A blank entry under the new name must never
+        shadow notes/media saved under a former name:
+        media from every key is merged (newest wins
+        per id) and blank text falls back to the
+        former text. Saving removes the legacy keys,
+        so a later intentional blank stays blank.
         """
         data = getattr(scene, "plugin_data", None)
         if not isinstance(data, dict):
-            return None
-        saved = data.get(PLUGIN_DATA_KEY)
-        if saved is None:
-            for legacy_key in LEGACY_PLUGIN_DATA_KEYS:
-                saved = data.get(legacy_key)
-                if saved is not None:
-                    break
-        return saved
-
-    @staticmethod
-    def _saved_data(scene):
-        saved = CalculationsNotesMultimediaPanel \
-            ._saved_entry(scene)
+            return None, {}
+        keys = list(reversed(LEGACY_PLUGIN_DATA_KEYS))
+        keys.append(PLUGIN_DATA_KEY)
         text = None
         images = {}
-        if isinstance(saved, dict):
-            value = saved.get("text")
-            text = value if isinstance(value, str) \
-                else None
-            if isinstance(saved.get("images"), dict):
-                images = {str(k): dict(v) for k, v in
-                          saved["images"].items()
-                          if isinstance(v, dict)}
-        elif isinstance(saved, str):
-            text = saved
+        for key in keys:
+            saved = data.get(key)
+            if isinstance(saved, dict):
+                value = saved.get("text")
+                if isinstance(value, str) and value.strip():
+                    text = value
+                elif text is None and isinstance(value, str):
+                    text = value
+                if isinstance(saved.get("images"), dict):
+                    for media_id, entry in \
+                            saved["images"].items():
+                        if isinstance(entry, dict):
+                            images[str(media_id)] = \
+                                dict(entry)
+            elif isinstance(saved, str) and saved.strip():
+                text = saved
         return text, images
 
     @staticmethod
@@ -1214,6 +1563,63 @@ class CalculationsNotesMultimediaPanel(QWidget):
         finally:
             self._loading = False
 
+    def _notes_base_dir(self):
+        label = self._file_label(self._bound_scene) \
+            if self._bound_scene is not None else ""
+        if label and ("/" in label or "\\" in label):
+            return os.path.dirname(label)
+        return ""
+
+    def _normalize_bare_media(self):
+        """Embed bare file URL / local path media lines.
+
+        A drop or paste can leave a line such as a
+        file:/// URL in the notes instead of a Markdown
+        reference; such a line is read, embedded and
+        rewritten, so the preview shows the media and
+        saving keeps it with the file. Returns how many
+        references were embedded.
+        """
+        if self._normalizing_media:
+            return 0
+        text = self.editor.toPlainText()
+        if not bare_media_refs(text) and not any(
+                target.strip().startswith("data:")
+                or (os.path.splitext(
+                        _path_from_uri(target))[1].lower()
+                    in _ATTACHMENT_EXTS
+                    and not target.strip().startswith(
+                        ("image:", "img:", "pdf:", "video:",
+                         "http://", "https://")))
+                for _alt, target in image_refs(text)):
+            return 0
+        self._normalizing_media = True
+        try:
+            converted = import_text_images(
+                text, self._images,
+                self._notes_base_dir())
+            converted, count = normalize_bare_media_refs(
+                converted, self._images,
+                self._notes_base_dir())
+            if converted == text:
+                return 0
+            cursor = self.editor.textCursor()
+            position = cursor.position()
+            self._loading = True
+            try:
+                self.editor.setPlainText(converted)
+                cursor.setPosition(
+                    min(position, len(converted)))
+                self.editor.setTextCursor(cursor)
+            finally:
+                self._loading = False
+            return max(count, 1)
+        except Exception:
+            traceback.print_exc()
+            return 0
+        finally:
+            self._normalizing_media = False
+
     def _bind_and_load(self, scene):
         """Bind the editor to a scene and show its notes."""
         self._bound_scene = scene
@@ -1224,8 +1630,23 @@ class CalculationsNotesMultimediaPanel(QWidget):
         self._last_saved_images = dict(images)
         self._namespace = new_namespace()
         self._set_editor_text(text or "")
+        embedded = self._normalize_bare_media()
+        if embedded:
+            # Persist the embedded media under the
+            # current name, replacing the bare line.
+            self._save_to(scene)
         self._refresh_previews()
-        if text:
+        missing = bare_media_refs(
+            self.editor.toPlainText())
+        if embedded:
+            self.status.setText(
+                "%d multimedia file reference(s) "
+                "embedded in the notes." % embedded)
+        elif missing:
+            self.status.setText(
+                "Multimedia file not found: %s"
+                % missing[0])
+        elif text:
             self.status.setText(
                 "Notes reloaded from the scene.")
 
@@ -1309,9 +1730,12 @@ class CalculationsNotesMultimediaPanel(QWidget):
                 data = None
         if not isinstance(data, dict):
             return False
+        self._normalize_bare_media()
         text = self.editor.toPlainText()
         data[PLUGIN_DATA_KEY] = {
             "text": text, "images": dict(self._images)}
+        for legacy_key in LEGACY_PLUGIN_DATA_KEYS:
+            data.pop(legacy_key, None)
         if scene is self._bound_scene:
             self._last_saved_text = text
             self._last_saved_images = dict(self._images)
@@ -1355,12 +1779,18 @@ class CalculationsNotesMultimediaPanel(QWidget):
 
     def _edited(self):
         if not self._loading:
+            embedded = self._normalize_bare_media()
+            if embedded:
+                self.status.setText(
+                    "%d multimedia file reference(s) "
+                    "embedded in the notes." % embedded)
             self._save_timer.start()
             self._refresh_previews()
 
     def showEvent(self, event):
         # Reopening the panel on another scene reloads
         # that scene's notes.
+        self._install_drop_targets()
         self._sync_scene()
         try:
             super().showEvent(event)
@@ -1449,7 +1879,7 @@ class CalculationsNotesMultimediaPanel(QWidget):
 
     def _entry_for(self, target):
         target = (target or "").strip()
-        if target.startswith(("image:", "img:", "pdf:", "video:")):
+        if target.startswith(("image:", "img:", "pdf:", "video:", "web:")):
             return self._images.get(target.split(":", 1)[1])
         return None
 
@@ -1518,17 +1948,92 @@ class CalculationsNotesMultimediaPanel(QWidget):
             pass
         return None
 
+    def _is_gif_target(self, target):
+        return is_gif_entry(self._entry_for(target),
+                            self._raw_for(target))
+
+    def _is_web_target(self, target):
+        return (target or "").strip().startswith("web:") \
+            or is_web_entry(self._entry_for(target))
+
+    def _movie_for(self, target, size=None):
+        raw = self._raw_for(target)
+        if not raw or not is_gif_entry(self._entry_for(target), raw):
+            return None
+        buffer = QBuffer()
+        buffer.setData(QByteArray(raw))
+        if not buffer.open(QIODevice.ReadOnly):
+            return None
+        movie = QMovie(buffer, QByteArray(b"gif"))
+        if not movie.isValid():
+            return None
+        movie.setCacheMode(QMovie.CacheAll)
+        if size is not None:
+            movie.setScaledSize(size)
+        self._movies.append((movie, buffer))
+        return movie
+
+    def _stop_movies(self):
+        for movie, _buffer in self._movies:
+            try:
+                movie.stop()
+            except Exception:
+                pass
+        self._movies = []
+
     def _refresh_previews(self):
         try:
+            self._normalize_bare_media()
+            self._stop_movies()
             while self._preview_layout.count():
                 item = self._preview_layout.takeAt(0)
                 widget = item.widget()
                 if widget is not None:
                     widget.deleteLater()
             refs = image_refs(self.editor.toPlainText())
+            # Embedded media whose reference line was
+            # lost still previews, by stored id.
+            referenced = {target.split(":", 1)[1]
+                          for _alt, target in refs
+                          if ":" in target}
+            for media_id, entry in self._images.items():
+                if media_id not in referenced:
+                    prefix = ("web" if is_web_entry(entry)
+                              else "video" if is_video_entry(entry)
+                              else "pdf" if is_pdf_entry(entry)
+                              else "img")
+                    refs.append((entry.get("name", media_id),
+                                 "%s:%s" % (prefix, media_id)))
+            if not refs:
+                placeholder = QLabel("Multimedia")
+                self._preview_layout.addWidget(placeholder)
             for alt, target in refs:
-                pixmap = self._pixmap_for(target)
                 button = QPushButton()
+                if self._is_web_target(target):
+                    entry = self._entry_for(target) or {}
+                    url = entry.get("url", "")
+                    host = urllib.parse.urlparse(url).netloc
+                    button.setText("Web: %s\n%s" % (
+                        entry.get("name") or alt or "Web page", host))
+                    icon_raw = None
+                    try:
+                        icon_raw = base64.b64decode(entry.get("icon", ""))
+                    except Exception:
+                        icon_raw = None
+                    if icon_raw:
+                        icon_pix = QPixmap()
+                        if icon_pix.loadFromData(icon_raw):
+                            button.setIcon(QIcon(icon_pix.scaled(
+                                32, 32, Qt.KeepAspectRatio,
+                                Qt.SmoothTransformation)))
+                    button.setToolTip(url)
+                    button.clicked.connect(
+                        lambda _c=False, t=target, a=alt:
+                        self._show_web(t, a))
+                    self._install_drop_target(button)
+                    self._preview_layout.addWidget(button)
+                    continue
+                pixmap = self._pixmap_for(target)
                 if pixmap is not None and not pixmap.isNull():
                     from PySide6.QtGui import QIcon
                     thumb = pixmap.scaled(
@@ -1538,6 +2043,16 @@ class CalculationsNotesMultimediaPanel(QWidget):
                     button.setIconSize(thumb.size())
                     if self._is_pdf_target(target):
                         button.setText("PDF")
+                    if self._is_gif_target(target):
+                        movie = self._movie_for(target, thumb.size())
+                        if movie is not None:
+                            def on_frame(_n, b=button, m=movie):
+                                frame = m.currentPixmap()
+                                if frame is not None and not frame.isNull():
+                                    b.setIcon(QIcon(frame))
+                                    b.setIconSize(frame.size())
+                            movie.frameChanged.connect(on_frame)
+                            movie.start()
                 else:
                     entry = self._entry_for(target)
                     name = (entry or {}).get("name") or alt
@@ -1558,10 +2073,14 @@ class CalculationsNotesMultimediaPanel(QWidget):
                 self._install_drop_target(button)
                 self._preview_layout.addWidget(button)
             self._preview_layout.addStretch(1)
-            self._preview_scroll.setVisible(bool(refs))
+            self._preview_scroll.setVisible(True)
             self._update_install_button(refs)
         except Exception:
             traceback.print_exc()
+            try:
+                self._preview_scroll.setVisible(True)
+            except Exception:
+                pass
 
     def _update_install_button(self, refs=None):
         if refs is None:
@@ -1617,6 +2136,8 @@ class CalculationsNotesMultimediaPanel(QWidget):
         return True
 
     def _show_image(self, target, alt=""):
+        if self._is_web_target(target):
+            return self._show_web(target, alt)
         if self._is_video_target(target):
             return self._show_video(target, alt)
         if self._is_pdf_target(target):
@@ -1626,11 +2147,30 @@ class CalculationsNotesMultimediaPanel(QWidget):
         dialog.setWindowTitle(alt or "Image")
         layout = QVBoxLayout(dialog)
         label = QLabel(alt or "Image")
-        if pixmap is not None and not pixmap.isNull():
+        movie = self._movie_for(target) if self._is_gif_target(target) else None
+        if movie is not None:
+            if pixmap is not None and not pixmap.isNull():
+                movie.setScaledSize(pixmap.scaled(
+                    1000, 800, Qt.KeepAspectRatio).size())
+            label.setMovie(movie)
+            movie.start()
+            toggle = QPushButton("Pause")
+            def toggle_movie(_c=False, m=movie, b=toggle):
+                if m.state() == QMovie.Running:
+                    m.setPaused(True); b.setText("Play")
+                else:
+                    m.setPaused(False); m.start(); b.setText("Pause")
+            toggle.clicked.connect(toggle_movie)
+            layout.addWidget(label)
+            layout.addWidget(toggle)
+            dialog.finished.connect(lambda _r=0, m=movie: m.stop())
+        elif pixmap is not None and not pixmap.isNull():
             label.setPixmap(pixmap.scaled(
                 1000, 800, Qt.KeepAspectRatio,
                 Qt.SmoothTransformation))
-        layout.addWidget(label)
+            layout.addWidget(label)
+        else:
+            layout.addWidget(label)
         dialog.resize(720, 560)
         dialog.exec()
         return dialog
@@ -2177,6 +2717,72 @@ class CalculationsNotesMultimediaPanel(QWidget):
         dialog.exec()
         return dialog
 
+    def _add_web_page(self, url, title="", fetch=True):
+        url = normalize_web_url(url)
+        if not url:
+            self.status.setText("Enter a valid web address.")
+            return None
+        self._sync_scene()
+        icon_raw = None
+        if fetch and not title:
+            title, icon_raw = fetch_web_metadata(url)
+        web_id = add_web_entry(self._images, url, title, icon_raw)
+        entry = self._images[web_id]
+        alt = str(entry.get("name", url)).replace("[", "").replace("]", "")
+        line = "![%s](web:%s)" % (alt, web_id)
+        if line not in self.editor.toPlainText():
+            self._loading = True
+            try:
+                self.editor.setPlainText(append_note_text(
+                    self.editor.toPlainText(), line))
+            finally:
+                self._loading = False
+        self._refresh_previews()
+        self._save()
+        self.status.setText(
+            "Web page inserted. Notes saved in the scene.")
+        return web_id
+
+    def _insert_web_page(self):
+        try:
+            text, ok = QInputDialog.getText(
+                self, "Insert web page", "Web address (URL):")
+            if ok and text.strip():
+                return self._add_web_page(text.strip())
+        except Exception as exc:
+            traceback.print_exc()
+            QMessageBox.warning(self, PLUGIN_NAME, str(exc))
+        return None
+
+    def _show_web(self, target, alt=""):
+        entry = self._entry_for(target) or {}
+        url = entry.get("url", "")
+        if not url:
+            return None
+        if QWebEngineView is not None:
+            try:
+                dialog = QDialog(self)
+                dialog.setWindowTitle(entry.get("name") or alt or url)
+                layout = QVBoxLayout(dialog)
+                view = QWebEngineView(dialog)
+                view.load(QUrl(url))
+                layout.addWidget(view)
+                open_button = QPushButton("Open in browser")
+                open_button.clicked.connect(
+                    lambda _c=False, u=url:
+                    QDesktopServices.openUrl(QUrl(u)))
+                layout.addWidget(open_button)
+                dialog.resize(900, 650)
+                dialog.exec()
+                return dialog
+            except Exception:
+                traceback.print_exc()
+        QDesktopServices.openUrl(QUrl(url))
+        self.status.setText(
+            "QtWebEngine is not available in this IngeTrazo "
+            "build; the page was opened in the browser.")
+        return None
+
     def _add_image_bytes(self, name, raw):
         self._sync_scene()
         prefix = _attachment_prefix(name)
@@ -2250,6 +2856,33 @@ class CalculationsNotesMultimediaPanel(QWidget):
                 inserted += 1
         return inserted
 
+    def _insert_note_files(self, paths):
+        inserted = 0
+        for path in paths:
+            if os.path.splitext(path)[1].lower() \
+                    not in (".txt", ".md", ".py") \
+                    or not os.path.isfile(path):
+                continue
+            try:
+                imported = import_text_images(
+                    read_note_file(path), self._images,
+                    os.path.dirname(path))
+            except OSError:
+                continue
+            self._loading = True
+            try:
+                self.editor.setPlainText(
+                    append_note_text(
+                        self.editor.toPlainText(),
+                        imported))
+            finally:
+                self._loading = False
+            inserted += 1
+        if inserted:
+            self._refresh_previews()
+            self._save()
+        return inserted
+
     # -- drag and drop ---------------------------------
 
     def _install_drop_target(self, widget):
@@ -2273,6 +2906,7 @@ class CalculationsNotesMultimediaPanel(QWidget):
                    self._preview_host, self.status,
                    self.run_button, self.save_button,
                    self.insert_image_button,
+                   self.insert_web_button,
                    self.import_button,
                    self.export_button]
         for widget in (self.editor,
@@ -2296,13 +2930,21 @@ class CalculationsNotesMultimediaPanel(QWidget):
             return None
 
     def _accept_image_drag(self, event):
-        """Accept a drag carrying an image, with feedback."""
-        if not mime_has_image(self._event_mime(event)):
+        """Accept a file drag, with feedback.
+
+        Any drag carrying file URLs is accepted here,
+        media or not, so it can never fall through to
+        the notes editor and be inserted as URL text.
+        """
+        mime = self._event_mime(event)
+        if not mime_has_image(mime) \
+                and not mime_carries_file_url(mime) \
+                and not mime_web_urls(mime):
             return False
         if self._status_before_drag is None:
             self._status_before_drag = self.status.text()
         self.status.setText(
-            "Release to insert the image / PDF / video.")
+            "Release to insert the image / PDF / video / web page.")
         try:
             event.setDropAction(Qt.CopyAction)
         except Exception:
@@ -2364,9 +3006,17 @@ class CalculationsNotesMultimediaPanel(QWidget):
         return None
 
     def _drop_images(self, event):
-        """Insert the image(s) a drop event carries."""
+        """Insert what a drop event carries.
+
+        Returns True for every file-URL drop, even an
+        unreadable or unsupported one: the drop is
+        consumed here and never reaches the editor,
+        which would insert the URL as plain text.
+        """
         mime = self._event_mime(event)
-        if not mime_has_image(mime):
+        if not mime_has_image(mime) \
+                and not mime_carries_file_url(mime) \
+                and not mime_web_urls(mime):
             return False
         try:
             event.setDropAction(Qt.CopyAction)
@@ -2380,6 +3030,11 @@ class CalculationsNotesMultimediaPanel(QWidget):
             except Exception:
                 pass
         self._status_before_drag = None
+        web_urls = mime_web_urls(mime)
+        if web_urls and not mime_image_paths(mime):
+            for url in web_urls:
+                self._add_web_page(url)
+            return True
         inserted = self._insert_image_files(
             mime_image_paths(mime))
         if not inserted:
@@ -2387,14 +3042,17 @@ class CalculationsNotesMultimediaPanel(QWidget):
             if carried is not None:
                 self._add_image_bytes(*carried)
                 inserted = 1
+        if not inserted:
+            inserted = self._insert_note_files(
+                mime_file_paths(mime))
         if inserted:
             self.status.setText(
-                "%d image/PDF/video file(s) inserted. Notes "
-                "saved in "
+                "%d file(s) inserted. Notes saved in "
                 "the scene." % inserted)
         else:
             self.status.setText(
-                "The dropped file could not be read.")
+                "The dropped file could not be read "
+                "as image, PDF, video or note.")
         return True
 
     def _cancel_image_drag(self):
@@ -2439,8 +3097,14 @@ class CalculationsNotesMultimediaPanel(QWidget):
                         and modifiers & Qt.ControlModifier):
                     clipboard = QApplication.clipboard()
                     mime = clipboard.mimeData()
-                    if mime is not None and \
-                            mime_has_image(mime):
+                    if mime is not None and mime_web_urls(mime) \
+                            and not mime_image_paths(mime):
+                        for url in mime_web_urls(mime):
+                            self._add_web_page(url)
+                        return True
+                    if mime is not None and (
+                            mime_has_image(mime)
+                            or mime_carries_file_url(mime)):
                         inserted = \
                             self._insert_image_files(
                                 mime_image_paths(mime))
@@ -2452,8 +3116,13 @@ class CalculationsNotesMultimediaPanel(QWidget):
                                 self._add_image_bytes(
                                     *carried)
                                 inserted = 1
-                        if inserted:
-                            return True
+                        if not inserted:
+                            inserted = \
+                                self._insert_note_files(
+                                    mime_file_paths(mime))
+                        # Consumed either way: a file URL
+                        # is never pasted as plain text.
+                        return True
         except Exception:
             traceback.print_exc()
         return super().eventFilter(watched, event)
@@ -2463,6 +3132,7 @@ class CalculationsNotesMultimediaPanel(QWidget):
     def _run(self):
         try:
             self._sync_scene()
+            self._normalize_bare_media()
             started = time.time()
             text = self.editor.toPlainText()
             new_text, stats = run_notes(
