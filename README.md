@@ -4,7 +4,7 @@ An IngeTrazo plugin: a notepad inside IngeTrazo that accepts, besides
 notes, calculations in Python and multimedia -- images, PDF
 documents and video embedded with the notes.
 
-<img width="753" height="680" alt="Notes" src="https://github.com/user-attachments/assets/a3d422f8-cb2d-4b19-b4a1-382e3d34dbd6" />
+<img width="752" height="677" alt="Notes" src="https://github.com/user-attachments/assets/03917e14-1d6b-4668-9161-95ca4881f211" />
 
 ## How it works
 
