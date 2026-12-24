@@ -116,6 +116,8 @@ local-path images, PDFs and videos into the scene. **Import note**
 also accepts a `.pdf` or video file directly. Note that embedding
 a large video makes the saved file grow by roughly its size.
 
+Animated GIFs play in the preview strip and in the enlarged view, with a Pause/Play button. Use **Insert web page** to add an internet page by URL: it appears as a card with its title and site icon when they can be fetched, is saved with the notes of that file tab, and opens in an embedded viewer when QtWebEngine is available in the IngeTrazo build, otherwise in the system browser. Dropping or pasting a web address creates the same card; exported notes carry it as a Markdown link, and importing that link restores the card.
+
 ## Saving, importing and exporting
 
 The notes are saved in the scene when the calculations run, when the
@@ -149,6 +151,7 @@ The panel is pinned in the plugins window from startup, and
 **Calculations, Notes and Multimedia** also appears as a tool
 entry. Notes and media saved by the former Calculations and
 Notes name are read and carried over.
+
 
 - **IngeTrazo** 0.6.6
 - **PyMuPDF** -- PDF rendering, search, text and image extraction.
