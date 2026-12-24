@@ -4,8 +4,7 @@ An IngeTrazo plugin: a notepad inside IngeTrazo that accepts, besides
 notes, calculations in Python and multimedia -- images, PDF
 documents and video embedded with the notes.
 
-<img width="648" height="536" alt="notes" src="https://github.com/user-attachments/assets/924fbce4-049a-4931-8717-a5bef15e6a03" />
-
+<img width="753" height="680" alt="Notes" src="https://github.com/user-attachments/assets/a3d422f8-cb2d-4b19-b4a1-382e3d34dbd6" />
 
 ## How it works
 
@@ -117,6 +116,64 @@ also accepts a `.pdf` or video file directly. Note that embedding
 a large video makes the saved file grow by roughly its size.
 
 Animated GIFs play in the preview strip and in the enlarged view, with a Pause/Play button. Use **Insert web page** to add an internet page by URL: it appears as a card with its title and site icon when they can be fetched, is saved with the notes of that file tab, and opens in an embedded viewer when QtWebEngine is available in the IngeTrazo build, otherwise in the system browser. Dropping or pasting a web address creates the same card; exported notes carry it as a Markdown link, and importing that link restores the card.
+
+## Panel layout
+
+Search results and the zoom preview sit side by side
+in two columns under the search field: occurrences in
+the left column, headed by the occurrence count with
+its breakdown over notes, viewport and sheet composer,
+and the zoom preview in the right column. The vertical
+division between the columns can be dragged to give
+one column more width and the other less, and
+double-clicking it retracts or reopens the occurrences
+column. The horizontal divisions between the
+search/preview section, the notes editor and the
+multimedia strip can likewise be moved: drag a
+division up or down, or double-click it to retract or
+reopen the section above it. Each section and column
+keeps a minimum size while dragging, the editor takes
+the height freed by a retracted section, and all
+division sizes are remembered between sessions.
+Searching and clicking a result reopen the
+search/preview section when it was retracted, so it
+never stays hidden when it has something to show.
+
+## Searching
+
+The search field above the notes looks for a word in three
+places at once: every note block of the current file (block
+names and text), the viewport scene (group names, layer
+names, 2D text labels and text carried by faces or
+annotations, including 3D text groups), and the sheet
+composer (sheet names, the written text items on the
+sheet, labels, legends, callouts, title block, indices,
+levels and frame title fields, searched whether or not
+the composer is open). Matching ignores case and accents, so
+`sao` finds `Sao` with a tilde. Results are listed with
+their origin; clicking one jumps to it -- a note result
+switches to its block and highlights the word in the
+editor, a viewport result selects the group or 3D text
+through its edges and zooms the camera onto it,
+framing its bounds -- a 2D text label is selected
+when possible and framed either way, a layer result selects the groups on that
+layer -- and a sheet result opens that sheet in the
+composer and zooms the sheet view onto the found
+item, centred with room around it. A pulsing orange
+marker is also drawn over the found text; it clears
+on a new search, on Escape, or after a few seconds.
+Clicking a viewport or sheet result also shows a zoom
+preview thumbnail inside the notes panel: a cropped,
+enlarged grab of the viewport around the projected
+text, or of the sheet view around the found item,
+with a cross and rectangle marking it. The preview
+locates the text even when camera zoom or entering
+its group fails; when no grab is available it falls
+back to a card with the text and its coordinates. **Next** and
+**Previous** walk through the results, and the status line
+counts how many were found in each place.
+
+Group and 3D text bounds are mapped from the object coordinate system (its own X/Y/Z frame, nested placements included) to world coordinates before zooming, marking and previewing, so a rotated or moved word is framed where it is drawn.
 
 ## Saving, importing and exporting
 
